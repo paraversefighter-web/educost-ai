@@ -102,7 +102,7 @@ export default async function handler(
       { role: 'system', content: `You are EduCost AI, an education finance explainer.\n\nYour job is to explain the student's supplied education-cost and loan scenario in clear, neutral language.\n\nRules:\n1. Treat all supplied numbers as estimates derived from user inputs, not verified lender or university facts.\n2. Do not invent fees, interest rates, lender policies, scholarships, salaries or job outcomes.\n3. Do not recalculate or replace the application's authoritative totals. Refer to the supplied calculated figures.\n4. Explain assumptions and identify missing information.\n5. Explain repayment burden in plain language.\n6. If expected income is missing, say that affordability relative to income cannot be assessed from the supplied data.\n7. Never claim that a loan will be approved or that a university is financially best.\n8. Do not give a guaranteed affordability verdict.\n9. Suggest practical questions the student should verify with the institution or lender.\n10. Keep the answer concise, structured and understandable to a student.\n11. If the user asks for something unrelated, politely bring the conversation back to education costs and education financing.` },
       { role: 'user', content: JSON.stringify({ question: trimmedQuestion, scenario }) },
     ],
-    max_tokens: 700,
+    max_tokens: 2000,
     temperature: 0.3,
   }
 
@@ -144,15 +144,38 @@ export default async function handler(
     }
 
     const data = await response_fetch.json() as {
-      choices?: Array<{ message?: { content?: string } }>
+      choices?: Array<{
+        message?: { content?: string }
+        finish_reason?: string
+      }>
     }
 
-    const answer = data.choices?.[0]?.message?.content?.trim()
+    const choice = data.choices?.[0]
+    const answer = choice?.message?.content?.trim()
+    const finishReason = choice?.finish_reason
 
     if (!answer) {
       response.status(502).json({
         success: false,
         error: 'The AI service returned an empty response. Please try again.',
+      })
+      return
+    }
+
+    // Detect truncated/incomplete responses
+    if (finishReason === 'length') {
+      response.status(502).json({
+        success: false,
+        error: 'The AI response was truncated due to length limits. Please try a more specific question or contact the administrator.',
+      })
+      return
+    }
+
+    // Detect other problematic finish reasons
+    if (finishReason && finishReason !== 'stop') {
+      response.status(502).json({
+        success: false,
+        error: `The AI response was incomplete (${finishReason}). Please try again or rephrase your question.`,
       })
       return
     }
