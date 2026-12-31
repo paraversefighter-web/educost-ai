@@ -27,6 +27,14 @@ export function AiAdvisorPage() {
     setAdvisorMessages,
   } = useScenario()
 
+  // Ref to always access latest messages for retry handlers
+  const messagesRef = useRef<AdvisorMessage[]>(advisorMessages)
+
+  // Keep ref updated without accessing during render
+  useEffect(() => {
+    messagesRef.current = advisorMessages
+  }, [advisorMessages])
+
   const [inputValue, setInputValue] = useState('')
   const [isLoading, setIsLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -136,6 +144,11 @@ export function AiAdvisorPage() {
     const tempMessages = [...advisorMessages, userMessage]
     setAdvisorMessages(tempMessages)
 
+    // Client-side timeout: 27s > server total deadline (25s) > server per-attempt (20s)
+    // Allows server to complete retries and return structured error before frontend aborts
+    const controller = new AbortController()
+    const clientTimeoutId = setTimeout(() => controller.abort(), 27000)
+
     try {
       // Build scenario context with verified loan figures for comparison options
       const scenarioContext = {
@@ -167,12 +180,19 @@ export function AiAdvisorPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: q, scenario: scenarioContext }),
+        signal: controller.signal,
       })
+
+      clearTimeout(clientTimeoutId)
 
       const data = await response.json()
 
       if (!data.success) {
-        throw new Error(data.error || 'AI service error')
+        // Server returned structured error - check if retryable
+        const error = new Error(data.error || 'AI service error')
+        // Attach retryable flag to error for UI handling
+        ;(error as Error & { retryable?: boolean }).retryable = data.retryable ?? false
+        throw error
       }
 
       const aiMessage: AdvisorMessage = {
@@ -184,14 +204,30 @@ export function AiAdvisorPage() {
 
       setAdvisorMessages([...tempMessages, aiMessage])
     } catch (err) {
-      const errorMessage = err instanceof Error ? err.message : 'Failed to get AI response'
+      clearTimeout(clientTimeoutId)
+      
+      let errorMessage = 'Failed to get AI response'
+      let retryable = false
+
+      if (err instanceof Error) {
+        errorMessage = err.message
+        retryable = (err as Error & { retryable?: boolean }).retryable ?? false
+      }
+
+      // Handle AbortError (timeout) specifically
+      if (err instanceof Error && err.name === 'AbortError') {
+        errorMessage = 'The AI service timed out. Please try again.'
+        retryable = true
+      }
+
       setError(errorMessage)
 
       const retryMessage: AdvisorMessage = {
         id: crypto.randomUUID(),
         role: 'assistant',
-        content: `Error: ${errorMessage}\n\nTap "Retry" to try again.`,
+        content: `Error: ${errorMessage}\n\n${retryable ? 'Tap "Retry" to try again.' : 'This error is not retryable. Please rephrase your question or contact support.'}`,
         createdAt: Date.now(),
+        isRetry: retryable,
       }
 
       setAdvisorMessages([...tempMessages, retryMessage])
@@ -370,7 +406,7 @@ export function AiAdvisorPage() {
                           <button
                             type="button"
                             onClick={() => {
-                              const lastUserMsg = [...advisorMessages].reverse().find(m => m.role === 'user')
+                              const lastUserMsg = [...messagesRef.current].reverse().find(m => m.role === 'user')
                               if (lastUserMsg) sendQuestion(lastUserMsg.content)
                             }}
                             disabled={isLoading}
@@ -393,13 +429,31 @@ export function AiAdvisorPage() {
             </div>
 
             {error && (
-              <div className="border-t border-red-200 bg-red-50 px-5 py-3 sm:px-6">
-                <div className="flex items-start gap-3 text-sm leading-6 text-red-800">
+              <div className="border-t border-amber-200 bg-amber-50 px-5 py-3 sm:px-6">
+                <div className="flex items-start gap-3 text-sm leading-6 text-amber-900">
                   <svg viewBox="0 0 24 24" className="mt-0.5 h-5 w-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                     <circle cx="12" cy="12" r="10" />
                     <path d="M12 8v4M12 16h.01" />
                   </svg>
-                  <span>{error}</span>
+                  <div className="flex-1 min-w-0">
+                    <span>{error}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const lastUserMsg = [...messagesRef.current].reverse().find(m => m.role === 'user')
+                      if (lastUserMsg) sendQuestion(lastUserMsg.content)
+                    }}
+                    disabled={isLoading}
+                    className="shrink-0 ml-2 inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-100 px-3 py-1.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-200 disabled:opacity-50"
+                  >
+                    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                      <path d="M23 4v6h-6" />
+                      <path d="M1 20v-6h6" />
+                      <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10" />
+                    </svg>
+                    Retry
+                  </button>
                 </div>
               </div>
             )}

@@ -7,6 +7,107 @@ import type { VercelRequest, VercelResponse } from '@vercel/node'
  * API key is read from server-side environment variable only.
  * Never exposed to frontend code.
  */
+
+// Configuration constants
+const UPSTREAM_TIMEOUT_MS = 20000 // 20s per attempt
+const MAX_TOTAL_DURATION_MS = 25000 // 25s total budget - hard ceiling before Vercel's 30s
+const MAX_RETRIES = 2 // Limited retries for transient errors only
+const RETRY_DELAY_MS = 1000 // Base delay for exponential backoff
+
+const TRANSIENT_STATUS_CODES = new Set([429, 500, 502, 503, 504])
+
+/**
+ * Determines if an error is transient and worth retrying
+ */
+function isTransientError(error: unknown): boolean {
+  if (error instanceof Error) {
+    if (error.name === 'AbortError') return true
+    if (error.name === 'TypeError' && error.message.includes('fetch')) return true
+  }
+  if (typeof error === 'object' && error !== null && 'status' in error) {
+    return TRANSIENT_STATUS_CODES.has((error as { status: number }).status)
+  }
+  return false
+}
+
+/**
+ * Sleep utility for backoff
+ */
+function sleep(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+/**
+ * Execute fetch with retry logic for transient errors, bounded by total deadline
+ */
+async function fetchWithRetry(
+  url: string,
+  options: RequestInit,
+  maxRetries: number = MAX_RETRIES,
+  deadlineMs: number = MAX_TOTAL_DURATION_MS
+): Promise<Response> {
+  const deadline = Date.now() + deadlineMs
+  let lastError: unknown
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    // Check total deadline before each attempt
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) {
+      const error = new Error('Total execution deadline exceeded') as Error & { deadlineExceeded: boolean }
+      error.deadlineExceeded = true
+      throw error
+    }
+
+    // Create per-attempt controller with shorter timeout
+    const attemptTimeout = Math.min(UPSTREAM_TIMEOUT_MS, remaining - 500) // Leave 500ms buffer
+    if (attemptTimeout <= 0) {
+      const error = new Error('No time remaining for attempt') as Error & { deadlineExceeded: boolean }
+      error.deadlineExceeded = true
+      throw error
+    }
+
+    const attemptController = new AbortController()
+    const attemptTimeoutId = setTimeout(() => attemptController.abort(), attemptTimeout)
+
+    try {
+      // Merge the attempt controller's signal with any existing signal
+      const mergedSignal = options.signal 
+        ? AbortSignal.any([options.signal, attemptController.signal])
+        : attemptController.signal
+
+      const response = await fetch(url, {
+        ...options,
+        signal: mergedSignal,
+      })
+
+      clearTimeout(attemptTimeoutId)
+      return response
+    } catch (error) {
+      clearTimeout(attemptTimeoutId)
+      lastError = error
+
+      // Don't retry on last attempt
+      if (attempt === maxRetries) break
+
+      // Only retry transient errors
+      if (!isTransientError(error)) break
+
+      // Check if we have time for another attempt
+      const remainingAfterError = deadline - Date.now()
+      const estimatedNextAttempt = RETRY_DELAY_MS * Math.pow(2, attempt) + 1500 // backoff + buffer
+      if (remainingAfterError < estimatedNextAttempt) {
+        break
+      }
+
+      // Exponential backoff with jitter
+      const delay = RETRY_DELAY_MS * Math.pow(2, attempt) + Math.random() * 500
+      await sleep(delay)
+    }
+  }
+
+  throw lastError
+}
+
 export default async function handler(
   request: VercelRequest,
   response: VercelResponse
@@ -106,39 +207,48 @@ export default async function handler(
     temperature: 0.3,
   }
 
-  try {
-    const controller = new AbortController()
-    const timeoutId = setTimeout(() => controller.abort(), 25000)
+  const controller = new AbortController()
+  const timeoutId = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS)
 
-    const response_fetch = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        'HTTP-Referer': appUrl,
-        'X-Title': 'EduCost AI',
+  try {
+    const response_fetch = await fetchWithRetry(
+      'https://openrouter.ai/api/v1/chat/completions',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+          'HTTP-Referer': appUrl,
+          'X-Title': 'EduCost AI',
+        },
+        body: JSON.stringify(openRouterPayload),
+        signal: controller.signal,
       },
-      body: JSON.stringify(openRouterPayload),
-      signal: controller.signal,
-    })
+      MAX_RETRIES,
+      MAX_TOTAL_DURATION_MS
+    )
 
     clearTimeout(timeoutId)
 
     if (!response_fetch.ok) {
       await response_fetch.text().catch(() => {})
       let errorMessage = 'The AI service returned an error.'
+      let isTransient = false
 
       if (response_fetch.status === 401 || response_fetch.status === 403) {
         errorMessage = 'Invalid API key. Please check your OpenRouter configuration.'
       } else if (response_fetch.status === 429) {
         errorMessage = 'Rate limit exceeded. Please try again later.'
+        isTransient = true
       } else if (response_fetch.status >= 500) {
         errorMessage = 'The AI service is temporarily unavailable. Please try again later.'
+        isTransient = true
       }
 
       response.status(502).json({
         success: false,
         error: errorMessage,
+        retryable: isTransient,
       })
       return
     }
@@ -158,6 +268,7 @@ export default async function handler(
       response.status(502).json({
         success: false,
         error: 'The AI service returned an empty response. Please try again.',
+        retryable: true,
       })
       return
     }
@@ -167,6 +278,7 @@ export default async function handler(
       response.status(502).json({
         success: false,
         error: 'The AI response was truncated due to length limits. Please try a more specific question or contact the administrator.',
+        retryable: false,
       })
       return
     }
@@ -176,6 +288,7 @@ export default async function handler(
       response.status(502).json({
         success: false,
         error: `The AI response was incomplete (${finishReason}). Please try again or rephrase your question.`,
+        retryable: finishReason !== 'content_filter',
       })
       return
     }
@@ -185,10 +298,31 @@ export default async function handler(
       answer,
     })
   } catch (error) {
+    clearTimeout(timeoutId)
+    
     if (error instanceof Error && error.name === 'AbortError') {
+      // Check if this was our deadline exceeded
+      if ((error as Error & { deadlineExceeded?: boolean }).deadlineExceeded) {
+        response.status(504).json({
+          success: false,
+          error: 'The AI service timed out due to total execution deadline. Please try again.',
+          retryable: true,
+        })
+        return
+      }
       response.status(504).json({
         success: false,
         error: 'The AI service timed out. Please try again.',
+        retryable: true,
+      })
+      return
+    }
+
+    if (error instanceof TypeError && error.message.includes('fetch')) {
+      response.status(502).json({
+        success: false,
+        error: 'Network error connecting to AI service. Please check your connection and try again.',
+        retryable: true,
       })
       return
     }
@@ -197,6 +331,7 @@ export default async function handler(
     response.status(500).json({
       success: false,
       error: 'An unexpected error occurred. Please try again.',
+      retryable: false,
     })
   }
 }
