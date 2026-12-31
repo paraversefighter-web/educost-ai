@@ -1,11 +1,14 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useScenario } from '../../state/scenarioContext'
 import { formatINR } from '../../lib/currency'
 import { formatDuration, formatMonths } from '../../lib/format'
 import { evaluateScenarioLoan } from '../../lib/calculations/loan'
+import { calculateLoan } from '../../lib/calculations/loan'
 import { validateEducationCostInputs } from '../../lib/validation'
 import { calculateEducationCost } from '../../lib/calculations/educationCost'
+import { calculateRequiredLoanPrincipal } from '../../lib/calculations/loan'
 import type { AdvisorMessage } from '../../types/finance'
+import type { LoanCalculationInputs } from '../../types/finance'
 
 const SUGGESTED_QUESTIONS = [
   'What costs am I missing?',
@@ -42,6 +45,43 @@ export function AiAdvisorPage() {
   const monthlyEmi = loanSummary?.monthlyEmi ?? 0
   const totalRepayment = loanSummary?.totalRepayment ?? 0
   const expectedMonthlyIncome = scenario.expectedMonthlyIncome ?? null
+
+  // Compute verified loan figures for comparison options using deterministic engine
+  const comparisonOptionsWithLoan = useMemo(() => {
+    return comparisonOptions.map(opt => {
+      const costBreakdown = calculateEducationCost(opt.durationYears, opt.expenses)
+      const totalCost = costBreakdown?.totalEducationCost ?? 0
+      // Use the active scenario's student contribution for comparison loan calculation
+      const loanRequirement = calculateRequiredLoanPrincipal(totalCost, studentContribution)
+      
+      let loanDetails = null
+      if (loanRequirement > 0) {
+        const loanInputs: LoanCalculationInputs = {
+          principal: loanRequirement,
+          annualInterestRate: scenario.loan.annualInterestRate,
+          tenureYears: scenario.loan.tenureYears,
+          moratoriumMonths: scenario.loan.moratoriumMonths,
+          moratoriumTreatment: scenario.loan.moratoriumTreatment,
+        }
+        const loanSummary = calculateLoan(loanInputs)
+        loanDetails = {
+          loanPrincipal: loanSummary.principal,
+          monthlyEmi: loanSummary.monthlyEmi,
+          totalInterest: loanSummary.totalInterest,
+          totalRepayment: loanSummary.totalRepayment,
+        }
+      }
+      return {
+        id: opt.id,
+        institutionName: opt.institutionName,
+        courseName: opt.courseName,
+        durationYears: opt.durationYears,
+        totalEducationCost: totalCost,
+        loanRequirement,
+        loanDetails,
+      }
+    })
+  }, [comparisonOptions, studentContribution, scenario.loan])
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -97,7 +137,7 @@ export function AiAdvisorPage() {
     setAdvisorMessages(tempMessages)
 
     try {
-      // Build scenario context
+      // Build scenario context with verified loan figures for comparison options
       const scenarioContext = {
         currency: 'INR',
         courseDurationYears: scenario.durationYears,
@@ -112,18 +152,15 @@ export function AiAdvisorPage() {
         expectedMonthlyIncome: scenario.expectedMonthlyIncome ?? null,
         moratoriumMonths: scenario.loan.moratoriumMonths,
         moratoriumTreatment: scenario.loan.moratoriumTreatment,
-        comparisonOptions: comparisonOptions.map(opt => {
-          const costBreakdown = calculateEducationCost(opt.durationYears, opt.expenses)
-          const totalCost = costBreakdown?.totalEducationCost ?? 0
-          return {
-            id: opt.id,
-            institutionName: opt.institutionName,
-            courseName: opt.courseName,
-            durationYears: opt.durationYears,
-            totalEducationCost: totalCost,
-            loanRequirement: Math.max(0, totalCost - 0),
-          }
-        }),
+        comparisonOptions: comparisonOptionsWithLoan.map(opt => ({
+          id: opt.id,
+          institutionName: opt.institutionName,
+          courseName: opt.courseName,
+          durationYears: opt.durationYears,
+          totalEducationCost: opt.totalEducationCost,
+          loanRequirement: opt.loanRequirement,
+          loanDetails: opt.loanDetails,
+        })),
       }
 
       const response = await fetch('/api/financial-advisor', {
