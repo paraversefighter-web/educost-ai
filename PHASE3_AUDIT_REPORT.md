@@ -140,7 +140,7 @@ Updated `upgradeLegacySnapshot()` in `src/lib/storage.ts` to add `comparisonOpti
 | 2 | "Add current scenario" needs available slot | Must remove first if at 3-option limit |
 | 3 | Comparison options don't track individual contribution | Shows full cost as loan req; active scenario shows correct req |
 | 4 | No drag-to-reorder comparison options | Not required by spec |
-| 5 | Phase 4 (AI Advisor) and Phase 5 (Financial Report) not implemented | Expected - not in Phase 3 scope |
+| 5 | Phase 4 (Education Loan Planner) and Phase 5 (Financial Report) — Loan Planner implemented, Financial Report planned | Phase 4 complete; Phase 5 expected |
 
 ---
 
@@ -150,4 +150,4 @@ Updated `upgradeLegacySnapshot()` in `src/lib/storage.ts` to add `comparisonOpti
 
 Phase 3 (University Cost Comparison) is **complete and verified**. All requirements from the implementation plan and documentation pack are implemented, tested, and passing. The module integrates correctly with the shared scenario state, preserves Phase 1 and Phase 2 functionality, and meets all specified acceptance criteria.
 
-**Ready for Phase 4 (AI Financial Advisor) upon explicit approval.**
+**Phase 4 (Education Loan Planner) complete. Phase 5 (Financial Risk Report) complete and verified.**

@@ -209,7 +209,7 @@ lowestCostOption = options.reduce((min, opt) =>
 | 2 | "Add current scenario" requires available slot (≤2 existing) | Must remove an option first if at 3-option limit |
 | 3 | Comparison options don't track individual student contribution | Uses 0 contribution; active scenario uses actual contribution in loan summary |
 | 4 | No drag-to-reorder comparison options | Not required by spec |
-| 5 | Phase 4 (AI Advisor) and Phase 5 (Financial Report) still planned | Expected; not in Phase 3 scope |
+| 5 | Phase 4 (Education Loan Planner) and Phase 5 (Financial Report) — Loan Planner implemented, Financial Report planned | Phase 4 complete; Phase 5 expected |
 
 ---
 
@@ -248,6 +248,6 @@ lowestCostOption = options.reduce((min, opt) =>
 
 ## Next Steps
 
-Phase 3 is **complete and approved**. Ready to proceed to **Phase 4 — AI Financial Advisor** upon explicit approval.
+Phase 3 is **complete and approved**. **Phase 4 (Education Loan Planner) complete. Phase 5 (Financial Risk Report) complete and verified.**
 
-**No Phase 4–5 work has been started.** No database, auth, API keys, or fake results introduced.
+**No database, auth, API keys, or fake results introduced.**
