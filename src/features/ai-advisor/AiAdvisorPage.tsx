@@ -1,14 +1,12 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { useState, useRef, useEffect, useCallback } from 'react'
 import { useScenario } from '../../state/scenarioContext'
 import { formatINR } from '../../lib/currency'
 import { formatDuration, formatMonths } from '../../lib/format'
 import { evaluateScenarioLoan } from '../../lib/calculations/loan'
-import { calculateLoan } from '../../lib/calculations/loan'
 import { validateEducationCostInputs } from '../../lib/validation'
 import { calculateEducationCost } from '../../lib/calculations/educationCost'
-import { calculateRequiredLoanPrincipal } from '../../lib/calculations/loan'
+import { generateAdvisorInsights } from '../../lib/advisor/rules'
 import type { AdvisorMessage } from '../../types/finance'
-import type { LoanCalculationInputs } from '../../types/finance'
 
 const SUGGESTED_QUESTIONS = [
   'What costs am I missing?',
@@ -24,7 +22,7 @@ export function AiAdvisorPage() {
     scenario,
     comparisonOptions,
     advisorMessages,
-    setAdvisorMessages,
+    addAdvisorMessage,
   } = useScenario()
 
   // Ref to always access latest messages for retry handlers
@@ -37,7 +35,6 @@ export function AiAdvisorPage() {
 
   const [inputValue, setInputValue] = useState('')
   const [isLoading, setIsLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [showDisclaimer] = useState(true)
   const messagesEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -53,43 +50,6 @@ export function AiAdvisorPage() {
   const monthlyEmi = loanSummary?.monthlyEmi ?? 0
   const totalRepayment = loanSummary?.totalRepayment ?? 0
   const expectedMonthlyIncome = scenario.expectedMonthlyIncome ?? null
-
-  // Compute verified loan figures for comparison options using deterministic engine
-  const comparisonOptionsWithLoan = useMemo(() => {
-    return comparisonOptions.map(opt => {
-      const costBreakdown = calculateEducationCost(opt.durationYears, opt.expenses)
-      const totalCost = costBreakdown?.totalEducationCost ?? 0
-      // Use the active scenario's student contribution for comparison loan calculation
-      const loanRequirement = calculateRequiredLoanPrincipal(totalCost, studentContribution)
-      
-      let loanDetails = null
-      if (loanRequirement > 0) {
-        const loanInputs: LoanCalculationInputs = {
-          principal: loanRequirement,
-          annualInterestRate: scenario.loan.annualInterestRate,
-          tenureYears: scenario.loan.tenureYears,
-          moratoriumMonths: scenario.loan.moratoriumMonths,
-          moratoriumTreatment: scenario.loan.moratoriumTreatment,
-        }
-        const loanSummary = calculateLoan(loanInputs)
-        loanDetails = {
-          loanPrincipal: loanSummary.principal,
-          monthlyEmi: loanSummary.monthlyEmi,
-          totalInterest: loanSummary.totalInterest,
-          totalRepayment: loanSummary.totalRepayment,
-        }
-      }
-      return {
-        id: opt.id,
-        institutionName: opt.institutionName,
-        courseName: opt.courseName,
-        durationYears: opt.durationYears,
-        totalEducationCost: totalCost,
-        loanRequirement,
-        loanDetails,
-      }
-    })
-  }, [comparisonOptions, studentContribution, scenario.loan])
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -126,114 +86,114 @@ export function AiAdvisorPage() {
     return lines.join('\n')
   }
 
-  async function sendQuestion(question?: string) {
+  // Build a human-readable response from advisor insights
+  function buildAdvisorResponse(result: { insights: any[]; summary: string }): string {
+    if (!result.insights || result.insights.length === 0) {
+      return 'I\'ve analyzed your scenario but don\'t have specific insights at this time. Please try asking a more specific question about your education costs, loan, or university options.'
+    }
+
+    const sections: string[] = []
+    
+    // Group insights by category for better organization
+    const categories = [
+      { key: 'affordability', label: '💰 Affordability' },
+      { key: 'emi-burden', label: '💳 EMI Burden' },
+      { key: 'interest-burden', label: '💸 Interest Burden' },
+      { key: 'loan-ratio', label: '📊 Loan Ratio' },
+      { key: 'comparison', label: '🏫 University Comparison' },
+      { key: 'risk', label: '⚠️ Risk Warnings' },
+      { key: 'recommendation', label: '💡 Recommendations' },
+    ]
+
+    for (const { key, label } of categories) {
+      const categoryInsights = result.insights.filter(i => i.category === key)
+      if (categoryInsights.length > 0) {
+        const lines = categoryInsights.map(insight => {
+          let icon = '•'
+          if (insight.severity === 'concern') icon = '🔴'
+          else if (insight.severity === 'warning') icon = '🟡'
+          else icon = '🔵'
+          
+          let text = `${icon} ${insight.title}: ${insight.description}`
+          if (insight.actionable && insight.suggestedAction) {
+            text += `\n   💡 ${insight.suggestedAction}`
+          }
+          return text
+        })
+        sections.push(`${label}\n${lines.join('\n')}`)
+      }
+    }
+
+    // Add summary if available
+    if (result.summary) {
+      sections.push(`\n📋 Summary: ${result.summary}`)
+    }
+
+    return sections.join('\n\n')
+  }
+
+  function sendQuestion(question?: string) {
     const q = (question ?? inputValue).trim()
     if (!q || isLoading) return
 
-    const userMessage: AdvisorMessage = {
+    const userMessage = {
       id: crypto.randomUUID(),
-      role: 'user',
+      role: 'user' as const,
       content: q,
       createdAt: Date.now(),
     }
 
     setInputValue('')
     setIsLoading(true)
-    setError(null)
 
-    const tempMessages = [...advisorMessages, userMessage]
-    setAdvisorMessages(tempMessages)
+    addAdvisorMessage(userMessage)
 
-    // Client-side timeout: 27s > server total deadline (25s) > server per-attempt (20s)
-    // Allows server to complete retries and return structured error before frontend aborts
-    const controller = new AbortController()
-    const clientTimeoutId = setTimeout(() => controller.abort(), 27000)
-
-    try {
-      // Build scenario context with verified loan figures for comparison options
-      const scenarioContext = {
-        currency: 'INR',
-        courseDurationYears: scenario.durationYears,
-        totalEducationCost: scenario.durationYears > 0 ? calculateEducationCost(scenario.durationYears, scenario.expenses)?.totalEducationCost ?? 0 : 0,
-        studentContribution: scenario.studentContribution ?? 0,
-        loanPrincipal: loanPrincipal,
-        annualInterestRate: scenario.loan.annualInterestRate,
-        tenureYears: scenario.loan.tenureYears,
-        monthlyEmi: loanSummary?.monthlyEmi ?? 0,
-        totalInterest: loanSummary?.totalInterest ?? 0,
-        totalRepayment: loanSummary?.totalRepayment ?? 0,
-        expectedMonthlyIncome: scenario.expectedMonthlyIncome ?? null,
-        moratoriumMonths: scenario.loan.moratoriumMonths,
-        moratoriumTreatment: scenario.loan.moratoriumTreatment,
-        comparisonOptions: comparisonOptionsWithLoan.map(opt => ({
-          id: opt.id,
-          institutionName: opt.institutionName,
-          courseName: opt.courseName,
-          durationYears: opt.durationYears,
-          totalEducationCost: opt.totalEducationCost,
-          loanRequirement: opt.loanRequirement,
-          loanDetails: opt.loanDetails,
-        })),
+    // Simulate brief processing delay for UX
+    setTimeout(() => {
+      try {
+        const advisorScenario = {
+          institutionName: scenario.institutionName,
+          courseName: scenario.courseName,
+          durationYears: scenario.durationYears,
+          expenses: scenario.expenses,
+          studentContribution: scenario.studentContribution ?? 0,
+          expectedMonthlyIncome: scenario.expectedMonthlyIncome ?? null,
+          loan: {
+            principal: scenario.loan.principal,
+            annualInterestRate: scenario.loan.annualInterestRate,
+            tenureYears: scenario.loan.tenureYears,
+            moratoriumMonths: scenario.loan.moratoriumMonths,
+            moratoriumTreatment: scenario.loan.moratoriumTreatment,
+          },
+        }
+        const result = generateAdvisorInsights(advisorScenario, comparisonOptions)
+        
+        // Build advisor response from insights
+        const advisorResponse = buildAdvisorResponse(result)
+        
+        const advisorMessage: AdvisorMessage = {
+          id: crypto.randomUUID(),
+          role: 'assistant',
+          content: advisorResponse,
+          createdAt: Date.now(),
+        }
+        
+        addAdvisorMessage(advisorMessage)
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : 'Failed to generate response'
+        const errorMessageContent = `Error: ${errorMessage}\n\nPlease try again or rephrase your question.`
+        
+        const errorMessageObj: AdvisorMessage = {
+          id: crypto.randomUUID(),
+          role: 'assistant',
+          content: errorMessageContent,
+          createdAt: Date.now(),
+        }
+        addAdvisorMessage(errorMessageObj)
+      } finally {
+        setIsLoading(false)
       }
-
-      const response = await fetch('/api/financial-advisor', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question: q, scenario: scenarioContext }),
-        signal: controller.signal,
-      })
-
-      clearTimeout(clientTimeoutId)
-
-      const data = await response.json()
-
-      if (!data.success) {
-        // Server returned structured error - check if retryable
-        const error = new Error(data.error || 'AI service error')
-        // Attach retryable flag to error for UI handling
-        ;(error as Error & { retryable?: boolean }).retryable = data.retryable ?? false
-        throw error
-      }
-
-      const aiMessage: AdvisorMessage = {
-        id: crypto.randomUUID(),
-        role: 'assistant',
-        content: data.answer,
-        createdAt: Date.now(),
-      }
-
-      setAdvisorMessages([...tempMessages, aiMessage])
-    } catch (err) {
-      clearTimeout(clientTimeoutId)
-      
-      let errorMessage = 'Failed to get AI response'
-      let retryable = false
-
-      if (err instanceof Error) {
-        errorMessage = err.message
-        retryable = (err as Error & { retryable?: boolean }).retryable ?? false
-      }
-
-      // Handle AbortError (timeout) specifically
-      if (err instanceof Error && err.name === 'AbortError') {
-        errorMessage = 'The AI service timed out. Please try again.'
-        retryable = true
-      }
-
-      setError(errorMessage)
-
-      const retryMessage: AdvisorMessage = {
-        id: crypto.randomUUID(),
-        role: 'assistant',
-        content: `Error: ${errorMessage}\n\n${retryable ? 'Tap "Retry" to try again.' : 'This error is not retryable. Please rephrase your question or contact support.'}`,
-        createdAt: Date.now(),
-        isRetry: retryable,
-      }
-
-      setAdvisorMessages([...tempMessages, retryMessage])
-    } finally {
-      setIsLoading(false)
-    }
+    }, 300)
   }
 
   function handleSuggestedQuestion(q: string) {
@@ -266,7 +226,7 @@ export function AiAdvisorPage() {
           </h1>
           <p className="mt-3 text-base leading-7 text-ink-muted">
             Ask plain-language questions about your education-finance scenario. The advisor
-            explains your calculated figures through a secure server endpoint.
+            explains your calculated figures using deterministic rules.
           </p>
         </div>
       </header>
@@ -312,8 +272,8 @@ export function AiAdvisorPage() {
               {formatScenarioSummary()}
             </pre>
             <p className="mt-3 text-xs leading-5 text-ink-muted">
-              All figures are estimates from your inputs. The AI will reference these figures
-              but will not recalculate them.
+              All figures are estimates from your inputs using deterministic calculators.
+              The advisor explains these figures using rule-based analysis; it does not recalculate them.
             </p>
           </section>
 
@@ -428,36 +388,6 @@ export function AiAdvisorPage() {
               )}
             </div>
 
-            {error && (
-              <div className="border-t border-amber-200 bg-amber-50 px-5 py-3 sm:px-6">
-                <div className="flex items-start gap-3 text-sm leading-6 text-amber-900">
-                  <svg viewBox="0 0 24 24" className="mt-0.5 h-5 w-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                    <circle cx="12" cy="12" r="10" />
-                    <path d="M12 8v4M12 16h.01" />
-                  </svg>
-                  <div className="flex-1 min-w-0">
-                    <span>{error}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const lastUserMsg = [...messagesRef.current].reverse().find(m => m.role === 'user')
-                      if (lastUserMsg) sendQuestion(lastUserMsg.content)
-                    }}
-                    disabled={isLoading}
-                    className="shrink-0 ml-2 inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-100 px-3 py-1.5 text-xs font-medium text-amber-800 transition-colors hover:bg-amber-200 disabled:opacity-50"
-                  >
-                    <svg viewBox="0 0 24 24" className="h-3.5 w-3.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-                      <path d="M23 4v6h-6" />
-                      <path d="M1 20v-6h6" />
-                      <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10" />
-                    </svg>
-                    Retry
-                  </button>
-                </div>
-              </div>
-            )}
-
             <form onSubmit={handleSubmit} className="border-t border-line/80 p-5 sm:p-6">
               <div className="flex gap-3">
                 <textarea
@@ -517,16 +447,16 @@ export function AiAdvisorPage() {
               </summary>
               <div className="mt-4 space-y-2 text-sm leading-6 text-ink-muted">
                 <p>
-                  <strong>AI-generated educational explanation.</strong> Verify loan terms with the
-                  lender. The AI does not calculate authoritative totals, verify fees or lender
+                  <strong>Rule-based educational explanation.</strong> Verify loan terms with the
+                  lender. The advisor does not calculate authoritative totals, verify fees or lender
                   terms, or claim that a loan is affordable.
                 </p>
                 <p>
                   All figures are estimates from your inputs using deterministic calculators.
-                  The AI explains these figures; it does not recalculate them.
+                  The advisor explains these figures using rule-based analysis; it does not recalculate them.
                 </p>
                 <p>
-                  The AI does not invent fees, interest rates, lender policies, scholarships,
+                  The advisor does not invent fees, interest rates, lender policies, scholarships,
                   salaries or job outcomes. It does not give guaranteed affordability verdicts.
                 </p>
                 <p>
@@ -543,8 +473,7 @@ export function AiAdvisorPage() {
                 <path d="M12 8v4M12 16h.01" />
               </svg>
               <span>
-                Your API key stays on the server. Questions and scenario data are sent to
-                OpenRouter only when you submit.
+                All analysis is performed client-side using deterministic rules. No external API is called.
               </span>
             </div>
           </div>

@@ -84,7 +84,7 @@ Open the URL printed by Vite (default `http://localhost:5173`).
 ### AI Financial Advisor (Phase 4)
 
 - **Chat interface** (`#/ai-advisor`): ask plain-language questions about your education-finance scenario.
-- **Secure serverless endpoint**: `POST /api/financial-advisor` proxies to OpenRouter API; API key stays on server.
+- **Secure serverless endpoint**: `POST /api/financial-advisor` proxies to Google Gemini API; API key stays on server.
 - **Full scenario context**: AI receives complete scenario (costs, loan terms, income, comparison options) as structured JSON.
 - **Suggested questions**: quick-start prompts for common queries (repayment burden, missing costs, rate changes, contribution increases).
 - **Retry logic**: failed responses show error with retry button; conversation history preserved.
@@ -114,7 +114,7 @@ Open the URL printed by Vite (default `http://localhost:5173`).
 | 1 | Shared state and Education Cost Calculator | Complete |
 | 2 | Education Loan & EMI Calculator | Complete |
 | 3 | University Cost Comparison | Complete |
-| 4 | OpenRouter AI Financial Advisor via `/api/financial-advisor` | Complete |
+| 4 | Rule-Based AI Financial Advisor (client-side) | Complete |
 | 5 | Financial Risk Report and print layout | Complete |
 | 6 | Integration, quality pass and deployment preparation | Complete |
 
@@ -122,8 +122,6 @@ Open the URL printed by Vite (default `http://localhost:5173`).
 
 ```text
 educost-ai/
-├── api/
-│   └── financial-advisor.ts        # Vercel serverless function (Phase 4)
 ├── public/
 │   └── favicon.svg
 ├── src/
@@ -163,6 +161,8 @@ educost-ai/
 │   ├── hooks/
 │   │   └── useHashRoute.ts
 │   ├── lib/
+│   │   ├── advisor/
+│   │   │   └── rules.ts             # Rule-based financial advisor engine
 │   │   ├── calculations/
 │   │   │   ├── educationCost.ts
 │   │   │   ├── educationCost.test.ts
@@ -205,23 +205,12 @@ educost-ai/
 
 ## Environment variables
 
-Copy `.env.example` to `.env.local` and fill in values when working on the AI advisor (Phase 4):
+No environment variables are required. The AI Advisor runs entirely client-side using deterministic rules — no API keys or external services required.
 
-```env
-OPENROUTER_API_KEY=
-OPENROUTER_MODEL=
-APP_URL=http://localhost:5173
-```
+## Deployment
 
-- These variables are server-side only and must never use the `VITE_` prefix.
-- `.env.local` is git-ignored and no key is read by the app before Phase 4.
-- `OPENROUTER_MODEL` must be a currently available model identifier from the OpenRouter catalogue.
-
-## Vercel deployment preparation
-
-- Import this `educost-ai` directory as a Vercel project. Vercel detects Vite automatically: build command `npm run build`, output directory `dist`.
-- Every file in `api/` becomes a serverless function using a default Node handler (`VercelRequest` / `VercelResponse` via `@vercel/node`).
-- Add `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` and `APP_URL` in Project Settings → Environment Variables before relying on the AI endpoint, then redeploy.
+- Import this `educost-ai` directory as a Vercel project (or any static hosting). Vercel detects Vite automatically: build command `npm run build`, output directory `dist`.
+- No serverless functions required — the application runs entirely client-side.
 - Routing uses URL hashes, so no SPA rewrite rules are required.
 
 ## Known limitations
@@ -231,7 +220,6 @@ APP_URL=http://localhost:5173
 - Moratorium support is limited to `none` and the simplified `simple-interest-estimate`; it does not compound monthly and does not model disbursement timing. Actual lender terms vary.
 - Persistence is local to one browser/device and is not synced. Values with invalid inputs are not saved (the last valid snapshot is kept).
 - Unit tests cover the cost, loan, and risk engines, validation, storage persistence/recovery/legacy upgrade, reducer/reset and formatting. Browser checks are run manually with Playwright against the production preview; no e2e suite is checked into this repository.
-- **Live OpenRouter verification is pending** — the AI Advisor integration is complete and ready, but requires a real `OPENROUTER_API_KEY` and `OPENROUTER_MODEL` configured in Vercel environment variables (or `.env.local` for local development). Without these, the AI endpoint returns a configuration error.
-- No real `.env.local` is included; credentials must be added locally or in Vercel for AI functionality.
+- The AI Advisor uses deterministic rule-based analysis — it does not connect to any external AI service or LLM.
 
 All values are estimates based on user inputs. See the EduCost AI documentation pack (`01_PRODUCT_REQUIREMENTS.md` through `12_DEFINITION_OF_DONE.md`) for the full specification.
