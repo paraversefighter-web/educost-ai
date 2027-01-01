@@ -1,7 +1,7 @@
 import { AppShell } from '../components/AppShell'
-import { AiAdvisorPage } from '../features/ai-advisor/AiAdvisorPage'
 import { EducationCostPage } from '../features/education-cost/EducationCostPage'
 import { LoanCalculatorPage } from '../features/loan-calculator/LoanCalculatorPage'
+import { LoanPlannerPage } from '../features/loan-planner/LoanPlannerPage'
 import { OverviewPage } from '../features/overview/OverviewPage'
 import { FinancialReportPage } from '../features/risk-report/FinancialReportPage'
 import { UniversityComparisonPage } from '../features/university-comparison/UniversityComparisonPage'
@@ -19,8 +19,8 @@ function renderRoute(routeId: RouteId) {
       return <LoanCalculatorPage />
     case 'university-comparison':
       return <UniversityComparisonPage />
-    case 'ai-advisor':
-      return <AiAdvisorPage />
+    case 'loan-planner':
+      return <LoanPlannerPage />
     case 'financial-report':
       return <FinancialReportPage />
   }

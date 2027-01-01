@@ -3,7 +3,7 @@ export type RouteId =
   | 'education-cost'
   | 'loan-calculator'
   | 'university-comparison'
-  | 'ai-advisor'
+  | 'loan-planner'
   | 'financial-report'
 
 export type NavIconName =
@@ -11,7 +11,7 @@ export type NavIconName =
   | 'cost'
   | 'loan'
   | 'comparison'
-  | 'advisor'
+  | 'planner'
   | 'report'
 
 export type NavigationStatus = 'available' | 'planned'
@@ -72,11 +72,12 @@ export const NAVIGATION_ITEMS: readonly NavigationItem[] = [
     status: 'available',
   },
   {
-    id: 'ai-advisor',
-    label: 'AI Advisor',
-    hash: '#/ai-advisor',
-    icon: 'advisor',
-    summary: 'Ask plain-language questions about the scenario you have entered.',
+    id: 'loan-planner',
+    label: 'Loan Planner',
+    hash: '#/loan-planner',
+    icon: 'planner',
+    summary:
+      'Compare repayment strategies and simulate what-if scenarios for your education loan.',
     moduleNumber: 4,
     phaseLabel: 'Phase 4',
     status: 'available',

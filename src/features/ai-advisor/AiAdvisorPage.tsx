@@ -1,11 +1,29 @@
-import { useState, useRef, useEffect, useCallback } from 'react'
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { useScenario } from '../../state/scenarioContext'
 import { formatINR } from '../../lib/currency'
 import { formatDuration, formatMonths } from '../../lib/format'
 import { evaluateScenarioLoan } from '../../lib/calculations/loan'
 import { validateEducationCostInputs } from '../../lib/validation'
 import { calculateEducationCost } from '../../lib/calculations/educationCost'
+import { calculateLoan } from '../../lib/calculations/loan'
+import { calculateRequiredLoanPrincipal } from '../../lib/calculations/loan'
 import { generateAdvisorInsights } from '../../lib/advisor/rules'
+import { classifyIntentWithContext, extractConversationContext } from '../../lib/advisor/intent'
+import {
+  buildMissingCostsResponse,
+  buildEducationAffordabilityResponse,
+  buildEMIExplanationResponse,
+  buildEMIReductionResponse,
+  buildInterestAnalysisResponse,
+  buildLoanRepaymentResponse,
+  buildStudentContributionResponse,
+  buildScholarshipGuidanceResponse,
+  buildUniversityComparisonResponse,
+  buildFinancialRiskResponse,
+  buildTaxBenefitsResponse,
+  buildLoanInsuranceResponse,
+  buildFallbackResponse,
+} from '../../lib/advisor/responses'
 import type { AdvisorMessage } from '../../types/finance'
 
 const SUGGESTED_QUESTIONS = [
@@ -50,6 +68,43 @@ export function AiAdvisorPage() {
   const monthlyEmi = loanSummary?.monthlyEmi ?? 0
   const totalRepayment = loanSummary?.totalRepayment ?? 0
   const expectedMonthlyIncome = scenario.expectedMonthlyIncome ?? null
+
+  // Compute verified loan figures for comparison options using deterministic engine
+  const comparisonOptionsWithLoan = useMemo(() => {
+    return comparisonOptions.map(opt => {
+      const costBreakdown = calculateEducationCost(opt.durationYears, opt.expenses)
+      const totalCost = costBreakdown?.totalEducationCost ?? 0
+      // Use the active scenario's student contribution for comparison loan calculation
+      const loanRequirement = calculateRequiredLoanPrincipal(totalCost, studentContribution)
+      
+      let loanDetails = null
+      if (loanRequirement > 0) {
+        const loanInputs = {
+          principal: loanRequirement,
+          annualInterestRate: scenario.loan.annualInterestRate,
+          tenureYears: scenario.loan.tenureYears,
+          moratoriumMonths: scenario.loan.moratoriumMonths,
+          moratoriumTreatment: scenario.loan.moratoriumTreatment,
+        }
+        const loanSummary = calculateLoan(loanInputs)
+        loanDetails = {
+          loanPrincipal: loanSummary.principal,
+          monthlyEmi: loanSummary.monthlyEmi,
+          totalInterest: loanSummary.totalInterest,
+          totalRepayment: loanSummary.totalRepayment,
+        }
+      }
+      return {
+        id: opt.id,
+        institutionName: opt.institutionName,
+        courseName: opt.courseName,
+        durationYears: opt.durationYears,
+        totalEducationCost: totalCost,
+        loanRequirement,
+        loanDetails,
+      }
+    })
+  }, [comparisonOptions, studentContribution, scenario.loan])
 
   const scrollToBottom = useCallback(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -151,6 +206,14 @@ export function AiAdvisorPage() {
     // Simulate brief processing delay for UX
     setTimeout(() => {
       try {
+        // Extract conversation context from existing messages
+        const context = extractConversationContext(advisorMessages)
+        
+        // Classify the user's question with conversation context
+        const intentResult = classifyIntentWithContext(q, context)
+        const intent = intentResult.intent
+
+        // Build advisor scenario for the rules engine
         const advisorScenario = {
           institutionName: scenario.institutionName,
           courseName: scenario.courseName,
@@ -166,14 +229,107 @@ export function AiAdvisorPage() {
             moratoriumTreatment: scenario.loan.moratoriumTreatment,
           },
         }
-        const result = generateAdvisorInsights(advisorScenario, comparisonOptions)
+
+        // Generate full insights for context
+        const fullResult = generateAdvisorInsights(advisorScenario, comparisonOptions)
         
-        // Build advisor response from insights
-        const advisorResponse = buildAdvisorResponse(result)
+        // Generate intent-specific response
+        let advisorResponse: string
         
-        const advisorMessage: AdvisorMessage = {
+        switch (intent) {
+          case 'MISSING_COSTS':
+            advisorResponse = buildMissingCostsResponse(scenario)
+            break
+          case 'EDUCATION_AFFORDABILITY':
+            advisorResponse = buildEducationAffordabilityResponse(
+              {
+                institutionName: scenario.institutionName,
+                courseName: scenario.courseName,
+                durationYears: scenario.durationYears,
+                expenses: scenario.expenses,
+                studentContribution: scenario.studentContribution ?? 0,
+                expectedMonthlyIncome: scenario.expectedMonthlyIncome ?? 0,
+                loan: {
+                  principal: scenario.loan.principal,
+                  annualInterestRate: scenario.loan.annualInterestRate,
+                  tenureYears: scenario.loan.tenureYears,
+                  moratoriumMonths: scenario.loan.moratoriumMonths,
+                  moratoriumTreatment: scenario.loan.moratoriumTreatment,
+                },
+              },
+              totalEducationCost,
+              scenario.studentContribution ?? 0,
+              loanSummary?.principal ?? 0
+            )
+            break
+          case 'EMI_EXPLANATION':
+            advisorResponse = buildEMIExplanationResponse(
+              scenario,
+              loanSummary?.monthlyEmi ?? 0,
+              loanSummary?.totalInterest ?? 0,
+              loanSummary?.totalRepayment ?? 0,
+              loanSummary?.principal ?? 0,
+              Math.round(scenario.loan.tenureYears * 12),
+              scenario.loan.annualInterestRate
+            )
+            break
+          case 'EMI_REDUCTION':
+            advisorResponse = buildEMIReductionResponse(scenario, loanSummary?.monthlyEmi ?? 0, loanSummary!)
+            break
+          case 'INTEREST_ANALYSIS':
+            advisorResponse = buildInterestAnalysisResponse(
+              loanSummary?.totalInterest ?? 0,
+              loanSummary?.principal ?? 0,
+              loanSummary?.totalRepayment ?? 0
+            )
+            break
+          case 'LOAN_REPAYMENT':
+            advisorResponse = buildLoanRepaymentResponse(
+              scenario,
+              loanSummary,
+              loanSummary?.monthlyEmi ?? 0,
+              loanSummary?.totalInterest ?? 0,
+              loanSummary?.totalRepayment ?? 0
+            )
+            break
+          case 'STUDENT_CONTRIBUTION':
+            advisorResponse = buildStudentContributionResponse(
+              scenario,
+              totalEducationCost,
+              scenario.studentContribution ?? 0
+            )
+            break
+          case 'SCHOLARSHIP_GUIDANCE':
+            advisorResponse = buildScholarshipGuidanceResponse()
+            break
+          case 'UNIVERSITY_COMPARISON':
+            advisorResponse = buildUniversityComparisonResponse(
+              comparisonOptionsWithLoan,
+              scenario
+            )
+            break
+          case 'FINANCIAL_RISK':
+            advisorResponse = buildFinancialRiskResponse(scenario, fullResult.insights)
+            break
+          case 'TAX_BENEFITS':
+            advisorResponse = buildTaxBenefitsResponse()
+            break
+          case 'LOAN_INSURANCE':
+            advisorResponse = buildLoanInsuranceResponse(loanSummary?.principal ?? 0)
+            break
+          case 'GENERAL_FINANCIAL_SUMMARY':
+            advisorResponse = buildAdvisorResponse({
+              insights: fullResult.insights,
+              summary: fullResult.summary
+            })
+            break
+          default:
+            advisorResponse = buildFallbackResponse()
+        }
+
+        const advisorMessage = {
           id: crypto.randomUUID(),
-          role: 'assistant',
+          role: 'assistant' as const,
           content: advisorResponse,
           createdAt: Date.now(),
         }
@@ -183,9 +339,9 @@ export function AiAdvisorPage() {
         const errorMessage = error instanceof Error ? error.message : 'Failed to generate response'
         const errorMessageContent = `Error: ${errorMessage}\n\nPlease try again or rephrase your question.`
         
-        const errorMessageObj: AdvisorMessage = {
+        const errorMessageObj = {
           id: crypto.randomUUID(),
-          role: 'assistant',
+          role: 'assistant' as const,
           content: errorMessageContent,
           createdAt: Date.now(),
         }

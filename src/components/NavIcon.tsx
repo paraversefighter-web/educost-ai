@@ -37,10 +37,12 @@ const ICON_CONTENT: Record<NavIconName, ReactNode> = {
       <rect x="15.5" y="11" width="5" height="9" rx="1.4" />
     </>
   ),
-  advisor: (
+  planner: (
     <>
-      <path d="M4 6a2.5 2.5 0 0 1 2.5-2.5h11A2.5 2.5 0 0 1 20 6v7.5a2.5 2.5 0 0 1-2.5 2.5H11l-4.5 4v-4A2.5 2.5 0 0 1 4 13.5Z" />
-      <path d="M8.5 8.5h7M8.5 12h4.5" />
+      <path d="M9 3.5 15 8.5l-6 5V3.5Z" />
+      <rect x="3.5" y="13.5" width="6" height="7" rx="1.2" />
+      <rect x="14.5" y="13.5" width="6" height="7" rx="1.2" />
+      <path d="M6.5 15.5h3M17.5 15.5h3" />
     </>
   ),
   report: (
